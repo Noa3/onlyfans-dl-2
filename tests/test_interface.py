@@ -133,6 +133,18 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(capture_session(Control(), emit=lambda k,v:logs.append(v)), auth)
         self.assertNotIn('private cleanup details', ' '.join(logs))
 
+    @unittest.skipUnless(PLAYWRIGHT_AVAILABLE, 'Optional Playwright package is not installed')
+    def test_browser_helper_starts_maximized_and_uses_window_size(self):
+        from ofdl.browser import capture_session
+        auth = Credentials('123','UA','bc','secret')
+        with patch('playwright.sync_api.sync_playwright') as factory, \
+                patch('ofdl.browser.capture_context',return_value=auth):
+            chromium = factory.return_value.__enter__.return_value.chromium
+            browser = chromium.launch.return_value
+            self.assertEqual(capture_session(Control()),auth)
+        self.assertIn('--start-maximized',chromium.launch.call_args.kwargs['args'])
+        self.assertTrue(browser.new_context.call_args.kwargs['no_viewport'])
+
     def test_cli_options_parse(self):
         args = build_parser().parse_args(['--cli','creator','--days','7','--scan-only','--session-stdin'])
         self.assertTrue(args.cli)

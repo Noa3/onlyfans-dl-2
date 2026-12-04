@@ -110,7 +110,10 @@ def capture_session(control: Control, *, channel: str = 'chromium',
         with sync_playwright() as playwright:
             control.checkpoint()
             try:
-                kwargs = {'headless':False,'timeout':30000}
+                # Login and verification need a usable window. Start maximized
+                # instead of Playwright's small default viewport; no_viewport
+                # below keeps the page matched to the real window on Linux.
+                kwargs = {'headless':False,'timeout':30000,'args':['--start-maximized']}
                 if channel != 'chromium':
                     kwargs['channel'] = channel
                 if proxy_options:
@@ -120,7 +123,8 @@ def capture_session(control: Control, *, channel: str = 'chromium',
                 raise _browser_failure(exc, launch=True) from None
             try:
                 # No persistent user-data directory, saved passwords, storage_state, or traces.
-                context = browser.new_context()
+                # Let the page fill the maximized helper window instead of a fixed viewport.
+                context = browser.new_context(no_viewport=True)
                 try:
                     return capture_context(context,control,emit=emit)
                 finally:

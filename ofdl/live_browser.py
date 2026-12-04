@@ -168,7 +168,10 @@ def record_browser(stream, auth, options, control, emit=no_events):
         with sync_playwright() as playwright:
             control.checkpoint()
             kwargs = {'headless':False, 'timeout':30000,
-                      'args':['--autoplay-policy=no-user-gesture-required',
+                      # The visible window is also used for login/verification;
+                      # open it maximized instead of Playwright's default size.
+                      'args':['--start-maximized',
+                              '--autoplay-policy=no-user-gesture-required',
                               '--disable-background-timer-throttling',
                               '--disable-renderer-backgrounding']}
             if options.channel != 'chromium':
@@ -181,7 +184,9 @@ def record_browser(stream, auth, options, control, emit=no_events):
             except PlaywrightError as exc:
                 raise _browser_failure(exc, launch=True) from None
             try:
-                context_options = {'service_workers':'block', 'accept_downloads':False}
+                context_options = {'service_workers':'block', 'accept_downloads':False,
+                                   # Page follows the maximized window instead of a fixed viewport.
+                                   'no_viewport':True}
                 if any(token in auth.user_agent.lower() for token in ('chrome/', 'chromium/', 'edg/')):
                     context_options['user_agent'] = auth.user_agent
                 context = browser.new_context(**context_options)

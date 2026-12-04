@@ -72,6 +72,9 @@ class BrowserRecordingTests(unittest.TestCase):
             self.assertTrue(all(cookie['url'] == 'https://onlyfans.com/' for cookie in cookies))
             self.assertNotIn('extra_http_headers',browser.new_context.call_args.kwargs)
             self.assertEqual(browser.new_context.call_args.kwargs['service_workers'],'block')
+            launch = factory.return_value.__enter__.return_value.chromium.launch.call_args
+            self.assertIn('--start-maximized',launch.kwargs['args'])
+            self.assertTrue(browser.new_context.call_args.kwargs['no_viewport'])
             self.assertTrue(context.route.called)
             self.assertTrue(capture.called)
             context.close.assert_called_once()

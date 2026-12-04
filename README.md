@@ -278,7 +278,7 @@ not tested in the Linux build environment.
 ### Method A — Browser login (optional helper)
 
 Install the browser helper, then click **Browser login** on the Session tab. Pick
-Chromium or an installed Chrome/Edge. A new visible, isolated browser opens; log in and
+Chromium or an installed Chrome/Edge. A new visible, isolated browser opens maximized; log in and
 complete any verification yourself. Once a completed `/api2/v2/users/me` GET returns JSON
 identifying the same account, the helper captures the four values, closes its browser, and
 fills the form. Reload the home feed if no account response appears. Click **Test
