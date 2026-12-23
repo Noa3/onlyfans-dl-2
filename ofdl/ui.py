@@ -73,7 +73,7 @@ SIGNING RULES AND ACCESS
 
 This is an unofficial client based on the supplied script. Signing rules and endpoint behavior can change. Refresh rules after a signature-related rejection, check the system clock, and re-import a current session. A schema-valid rules file is not proof that the platform still accepts it. The default source is community-maintained; you may choose a different trusted HTTPS JSON URL or a local file. Its server sees an ordinary connection/IP address, but not your account session.
 
-Normal Downloads skip locked media, DRM-marked media, DASH/HLS manifests, purchases you do not own, and unsupported external media hosts. The Live recording tab supports clear muxed HLS separately. There is no DRM decryption, paywall bypass, purchase automation, or access-control bypass. Use only your own account and content you are entitled and permitted to save.
+Normal Downloads skip locked media, DASH/HLS manifests, purchases you do not own, and unsupported external media hosts; DRM-marked videos are decrypted locally when the DRM option is enabled (it needs the bundled or your own CDM device file and FFmpeg). The Live recording tab supports clear muxed HLS separately. There is no paywall bypass, purchase automation, or access-control bypass. Use only your own account and content you are entitled and permitted to save.
 
 FILES AND PROGRESS
 
@@ -281,6 +281,8 @@ class App:
         self.date_mode = tk.StringVar(root,'All dates')
         self.flags = {name:tk.BooleanVar(root,name != 'previews') for name in
                       ('photos','videos','audio','albums','subfolders','previews',*CATEGORIES)}
+        self.drm_enabled = tk.BooleanVar(root,True)
+        self.drm_cdm = tk.StringVar(root,'')
         self.theme_mode = tk.StringVar(root,'light')
         self.autoload_session = tk.BooleanVar(root,False)
         self.auto_check = tk.BooleanVar(root,False)
@@ -618,6 +620,16 @@ class App:
         row.pack(fill='x',pady=(10,0))
         for name in CATEGORIES:
             ttk.Checkbutton(row,text=name.title(),variable=self.flags[name]).pack(side='left',padx=(0,22))
+        row = ttk.Frame(types)
+        row.pack(fill='x',pady=(10,0))
+        ttk.Checkbutton(row,text='DRM videos (Widevine)',variable=self.drm_enabled).pack(side='left')
+        ttk.Label(row,text='CDM device file (.wvd)').pack(side='left',padx=(18,6))
+        cdm_entry = ttk.Entry(row,textvariable=self.drm_cdm)
+        cdm_entry.pack(side='left',fill='x',expand=True)
+        self.action_widgets.append(cdm_entry)
+        self.button(row,'Browse…',self.browse_cdm,side='left',padx=(8,0))
+        ttk.Label(types,text='DRM videos are decrypted locally with FFmpeg. Leave the CDM field empty for the bundled Widevine device; point it at your own .wvd file if the license is refused.',
+                  style='Muted.TLabel',wraplength=850).pack(anchor='w',pady=(8,0))
         settings = ttk.LabelFrame(parent,text='Organization & date filter',padding=12)
         settings.pack(fill='x')
         row = ttk.Frame(settings)
@@ -1384,7 +1396,8 @@ class App:
         return Options(Path(output),names,tuple(name for name in CATEGORIES if values[name]),
                        **{name:values[name] for name in ('photos','videos','audio','albums','subfolders','previews')},
                        since=since,dry_run=scan_only,all_subscriptions=mode == 'all',
-                       skip_profiles=excluded).validate()
+                       skip_profiles=excluded,drm=self.drm_enabled.get(),
+                       drm_cdm=self.drm_cdm.get().strip()).validate()
 
     def start_download(self,scan_only: bool,*,auto: bool=False):
         try:
@@ -1685,6 +1698,12 @@ class App:
         if path:
             self.rules_source.set(path)
 
+    def browse_cdm(self):
+        path = filedialog.askopenfilename(title='Choose Widevine CDM device file',
+                                          filetypes=[('Widevine device','*.wvd'),('All files','*.*')])
+        if path:
+            self.drm_cdm.set(path)
+
     def open_output(self):
         try:
             path = Path(self.output_dir.get()).expanduser().resolve()
@@ -1728,7 +1747,8 @@ class App:
                   'scan_promotions':self.scan_promotions.get(),
                   'offer_filter':self.offer_filter.get(),
                   'offer_status_filter':self.offer_status_filter.get(),
-                  'duplicate_dir':self.duplicate_dir.get(),'proxy':self._persistable_proxy()}
+                  'duplicate_dir':self.duplicate_dir.get(),'proxy':self._persistable_proxy(),
+                  'drm':self.drm_enabled.get(),'drm_cdm':self.drm_cdm.get()}
         values.update({name:var.get() for name,var in self.flags.items()})
         values.update(self.live_tab.preference_values())
         return values
@@ -1824,6 +1844,8 @@ class App:
         for name,var in self.flags.items():
             if isinstance(values.get(name),bool):
                 var.set(values[name])
+        self.drm_enabled.set(values.get('drm') is not False)
+        self.drm_cdm.set(str(values.get('drm_cdm') or ''))
         self.theme_mode.set('dark' if values.get('theme') == 'dark' else 'light')
         self.autoload_session.set(bool(values.get('autoload_session', False)))
         self.auto_check.set(bool(values.get('auto_check', False)))

@@ -1,4 +1,4 @@
-# OnlyFans DL — Desktop 2.8.1
+# OnlyFans DL — Desktop 2.9.0
 
 <img width="706" height="597" alt="grafik" src="https://github.com/user-attachments/assets/c5273233-e35f-4e3e-864f-98f5b79bc7e3" /><img width="703" height="595" alt="grafik" src="https://github.com/user-attachments/assets/6e27fac5-858b-46a5-8734-364618beb937" />
 
@@ -11,11 +11,33 @@ edit-the-constants workflow is gone: you set up a session in a form, pick creato
 and filters, watch progress, and a separate, testable download engine does the work.
 
 **Use your own account and only content you are entitled and permitted to save.**
-This is an unofficial client. It does not bypass access controls, DRM, or security
-challenges.
+This is an unofficial client. It does not bypass access controls or security
+challenges. Widevine DRM videos are decrypted locally with your own account
+session — entitlements are still enforced by the platform.
 
 **Extract the entire folder.** Keep `onlyfans-dl.py`, the `ofdl/` package, and the
 other files together. The launcher is not a standalone replacement file.
+
+## What's new in 2.9.0
+
+- **DRM-protected videos are downloaded.** Widevine videos (recognisable on the
+  website by the “Auto” quality option) are no longer skipped: the engine fetches
+  their DASH manifest, obtains the content keys from the account license endpoint
+  with a Widevine device (CDM), decrypts the video and audio tracks with FFmpeg
+  and muxes one playable MP4. This matches the DRM support of the established
+  downloaders (OF-Scraper, Subscraper, OF-DL).
+- **A Widevine device ships with the app.** `ofdl/data/android_l3.wvd` is used
+  when the CDM field is empty; point the field (or `--drm-cdm`) at your own
+  `.wvd` file if the license is refused. `--no-drm` (or unchecking
+  “DRM videos (Widevine)”) restores the old skip-and-count behaviour.
+- **Clear degradation.** `pywidevine` was added to `requirements.txt`, and
+  FFmpeg must be on the PATH. When either is missing, DRM videos are counted as
+  skipped again and the reason is logged once per run.
+- **New tests.** `tests/test_drm.py` covers signed-URL construction, manifest
+  and PSSH parsing, track selection, tenc/pssh box handling, per-track key
+  selection, the license retry order, the full DRM pipeline with stubs, the
+  UI/CLI option wiring, and the degradation path when pywidevine or FFmpeg is
+  missing.
 
 ## What's new in 2.8.1
 
@@ -388,9 +410,10 @@ payload is not read just to build the index. Adopted files are recorded in
   `YYYY-MM-DD` when active. Undated media is excluded under a date filter.
 - **Allow previews** is off by default. Permitted previews get distinct `_preview`
   filenames and manifest identities, so they do not masquerade as full files.
-- Normal Downloads skip inaccessible media, DRM-marked media, DASH/HLS manifests,
-  and unsupported external hosts. The dedicated Live recording tab supports the
-  clear HLS subset described below.
+- Normal Downloads skip inaccessible media, DASH/HLS manifests without a DRM
+  block, and unsupported external hosts. DRM-marked videos are decrypted locally
+  when the DRM option is enabled (see 2.9.0). The dedicated Live recording tab
+  supports the clear HLS subset described below.
 
 ### Live recording
 

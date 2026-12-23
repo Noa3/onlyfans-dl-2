@@ -1,2 +1,4 @@
 # Keep shell launchers LF-only so they run on Linux/macOS even from a Windows checkout.
 *.sh text eol=lf
+# The bundled Widevine device file is binary; never normalize its line endings.
+*.wvd binary

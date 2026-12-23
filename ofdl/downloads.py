@@ -15,7 +15,9 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import requests
 
-from .api import ApiClient, ApiError, TIMEOUT, wait_retry
+from . import drm
+from .api import ApiClient, ApiError, Rules, TIMEOUT, wait_retry
+from .auth import Credentials
 from .common import AppError, Cancelled, Control, EventSink, no_events
 from .http import normalize_proxy, proxy_mapping
 from .paths import local_output_path
@@ -113,6 +115,9 @@ class Options:
     # Explicit scope: an empty manual list must never mean "download everyone".
     all_subscriptions: bool = False
     skip_profiles: tuple[str, ...] = ()
+    # Widevine DRM: decrypt DRM-protected videos instead of counting them skipped.
+    drm: bool = False
+    drm_cdm: str = ''
 
     def validate(self) -> Options:
         self.output_dir = local_output_path(self.output_dir)
@@ -129,6 +134,8 @@ class Options:
             raise AppError('Select photos, videos, or audio.')
         if self.since is not None:
             self.since = (self.since if self.since.tzinfo else self.since.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+        if self.drm and self.drm_cdm and not Path(self.drm_cdm).expanduser().is_file():
+            raise AppError('The Widevine CDM device file does not exist. Check the path, or leave it empty to use the bundled device.')
         return self
 
 
@@ -143,6 +150,8 @@ class MediaTask:
     album: str
     url: str
     preview: bool = False
+    # Present only for DRM-protected videos: {'manifest','signature','post_id','responstype'}.
+    drm: dict[str, Any] | None = None
 
     @property
     def identity(self) -> str:
@@ -165,6 +174,39 @@ class MediaTask:
         return Path(*parts) / (filename + suffix)
 
 
+def drm_task(post: dict[str,Any], media: dict[str,Any], files: dict[str,Any], owner_id: str,
+             profile: str, category: str, options: Options) -> tuple[MediaTask | None,str]:
+    """Build the download task of a DRM-protected video from its files.drm block.
+
+    The DASH manifest and its CloudFront signature are carried on the task; the
+    signed URLs are constructed at download time. The same date rules as
+    ordinary media apply.
+    """
+    drm_block = files.get('drm') if isinstance(files.get('drm'),dict) else {}
+    manifest = drm_block.get('manifest') if isinstance(drm_block.get('manifest'),dict) else {}
+    signature = drm_block.get('signature') if isinstance(drm_block.get('signature'),dict) else {}
+    dash_url = manifest.get('dash')
+    dash_signature = signature.get('dash')
+    media_id = str(media.get('id',''))
+    post_id = str(post.get('id') or '')
+    if (not isinstance(dash_url,str) or not dash_url.startswith('https://')
+            or not isinstance(dash_signature,dict)
+            or not re.fullmatch(r'[0-9]{1,24}',media_id)
+            or not re.fullmatch(r'[0-9]{1,24}',post_id)):
+        return None,'unavailable'
+    date = parse_date(media.get('createdAt')) if category == 'stories' else None
+    date = date or parse_date(post.get('postedAt')) or parse_date(post.get('createdAt'))
+    if options.since is not None and (date is None or date < options.since):
+        return None,'filtered'
+    day = date.strftime('%Y-%m-%d') if date else '1970-01-01'
+    raw = str(post.get('responseType') or '').lower()
+    responstype = 'message' if category == 'messages' or raw == 'message' else 'post'
+    task = MediaTask(str(owner_id),profile,media_id,'video',category,day,'','',False,
+                     drm={'manifest':dash_url,'signature':dash_signature,
+                          'post_id':post_id,'responstype':responstype})
+    return task,''
+
+
 def media_task(post: dict[str,Any], media: dict[str,Any], owner_id: str, profile: str,
                category: str, options: Options) -> tuple[MediaTask | None,str]:
     if not isinstance(media,dict):
@@ -179,6 +221,12 @@ def media_task(post: dict[str,Any], media: dict[str,Any], owner_id: str, profile
         return None,'unavailable'
     files = media.get('files') if isinstance(media.get('files'),dict) else {}
     if media.get('drm') or files.get('drm') or media.get('isDrm'):
+        if options.drm:
+            task,reason = drm_task(post,media,files,owner_id,profile,category,options)
+            if task is not None:
+                return task,''
+            if reason == 'filtered':
+                return None,'filtered'
         return None,'drm'
     date = parse_date(media.get('createdAt')) if category == 'stories' else None
     date = date or parse_date(post.get('postedAt')) or parse_date(post.get('createdAt'))
@@ -421,7 +469,8 @@ class RunSummary:
 class Downloader:
     def __init__(self, options: Options, user_agent: str, control: Control, manifest: Manifest,
                  *, session: requests.Session | None = None, retries: int = 3,
-                 emit: EventSink = no_events, proxy: str = ''):
+                 emit: EventSink = no_events, proxy: str = '',
+                 auth: Credentials | None = None, rules: Rules | None = None):
         self.options = options
         self.root = Path(options.output_dir).resolve()
         self.control = control
@@ -441,9 +490,17 @@ class Downloader:
         self.retries = max(0,min(5,retries))
         self.emit = emit
         self.legacy_index = LegacyIndex(self.root)
+        # DRM state: the API credentials sign the license request; the Widevine
+        # device, license transport and CDM are created lazily on first use.
+        self._auth = auth
+        self._rules = rules
+        self._drm_cdm = None
+        self._drm_transport = None
 
     def close(self):
         self.session.close()
+        if self._drm_transport is not None:
+            self._drm_transport.close()
 
     def _get(self, url: str, headers: dict[str,str]) -> requests.Response:
         for _ in range(6):
@@ -464,6 +521,8 @@ class Downloader:
 
     def download(self, task: MediaTask) -> tuple[str,int]:
         self.control.checkpoint()
+        if task.drm:
+            return self._download_drm(task)
         validate_media_url(task.url)
         relative = task.relative_path(self.options)
         target = safe_path(self.root,relative)
@@ -635,6 +694,40 @@ class Downloader:
                     response.close()
         raise AppError('The download retry limit was reached.')
 
+    def _download_drm(self, task: MediaTask) -> tuple[str,int]:
+        """Download, decrypt and mux one DRM-protected video.
+
+        Follows the same manifest/legacy/dedup rules as ordinary media; the
+        decryption pipeline itself lives in :mod:`ofdl.drm`.
+        """
+        relative = task.relative_path(self.options)
+        target = safe_path(self.root,relative)
+        found = self.manifest.find(task)
+        if found:
+            self.emit('log',f'Already downloaded: {found.relative_to(self.root)}')
+            return 'existing',0
+        recorded = self.manifest.recorded(task)
+        if target.is_file() and target.stat().st_size > 0 and not recorded:
+            self.manifest.record(task,target,durable=False)
+            self.emit('log',f'Existing file adopted: {relative}')
+            return 'existing',0
+        if not recorded:
+            legacy = self.legacy_index.find(task)
+            if legacy is not None and legacy != target:
+                self.manifest.record(task,legacy,durable=False)
+                self.emit('log',f'Existing legacy file adopted: {legacy.relative_to(self.root)}')
+                return 'existing',0
+        target.parent.mkdir(parents=True,exist_ok=True)
+        transferred = drm.download_drm_video(task,self,target)
+        self.control.checkpoint()
+        self.manifest.record(task,target)
+        self.emit('progress',{'file':str(relative),'done':transferred,'total':transferred,'speed':0.0})
+        self.emit('log',f'Downloaded: {relative}')
+        self.emit('media_complete',{'path':str(target),'relative':str(relative),'kind':task.kind,
+                                    'profile':task.profile,'media_id':task.media_id,
+                                    'size':target.stat().st_size})
+        return 'downloaded',transferred
+
 
 def resolve_creator_profiles(client: ApiClient, options: Options, control: Control,
                              emit: EventSink = no_events) -> list[str]:
@@ -678,6 +771,16 @@ def resolve_creator_profiles(client: ApiClient, options: Options, control: Contr
 def run_downloads(client: ApiClient, options: Options, control: Control,
                   emit: EventSink = no_events) -> RunSummary:
     options.validate()
+    if options.drm:
+        # One upfront environment check keeps per-video failures rare and the
+        # degraded behavior (count DRM videos as skipped) honest and visible.
+        try:
+            drm.prepare(options.drm_cdm)
+            emit('log','DRM videos will be decrypted locally with the Widevine CDM'
+                  + (' you configured.' if options.drm_cdm.strip() else ' (bundled device).'))
+        except AppError as exc:
+            options.drm = False
+            emit('log',f'DRM videos will be skipped: {exc}')
     summary = RunSummary()
     seen: set[str] = set()
     state_lock = threading.RLock()
@@ -709,7 +812,8 @@ def run_downloads(client: ApiClient, options: Options, control: Control,
             manifest = Manifest(options.output_dir)
             try:
                 worker = Downloader(options,client.auth.user_agent,control,manifest,emit=emit,
-                                    proxy=getattr(client,'proxy',''))
+                                    proxy=getattr(client,'proxy',''),auth=client.auth,
+                                    rules=getattr(client,'rules',None))
                 try:
                     for task in tasks:
                         try:

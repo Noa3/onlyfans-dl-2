@@ -29,6 +29,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--no-albums',action='store_true')
     parser.add_argument('--flat',action='store_true',help='Do not create content-category subfolders.')
     parser.add_argument('--previews',action='store_true',help='Allow a separately named preview when full media is unavailable.')
+    parser.add_argument('--no-drm',action='store_true',help='Skip DRM-protected videos instead of decrypting them with Widevine and FFmpeg.')
+    parser.add_argument('--drm-cdm',default='',help='Widevine CDM device file (.wvd) for DRM decryption; empty uses the bundled device.')
     parser.add_argument('--scan-only',action='store_true',help='Discover files without downloading media or creating an output folder.')
     parser.add_argument('--rules',default=DEFAULT_RULES_SOURCE,help='Public HTTPS signing-rules source or local JSON file.')
     parser.add_argument('--proxy',default='',help='Optional http://, https://, socks5:// or socks5h:// proxy for the API, rules and media. Ambient *_PROXY variables stay ignored.')
@@ -86,7 +88,8 @@ def cli_main(args: argparse.Namespace) -> int:
             profiles = [name for name in profiles if name not in excluded]
             options = Options(args.output,profiles,tuple(args.content),photos='photos' in args.types,
                               videos='videos' in args.types,audio='audio' in args.types,albums=not args.no_albums,
-                              subfolders=not args.flat,previews=args.previews,since=since,dry_run=args.scan_only)
+                              subfolders=not args.flat,previews=args.previews,since=since,dry_run=args.scan_only,
+                              drm=not args.no_drm,drm_cdm=args.drm_cdm)
             summary = run_downloads(client,options,control,emit)
         print(f'Downloaded: {summary.downloaded}; existing: {summary.existing}; planned: {summary.planned}; '
               f'filtered: {summary.filtered}; unavailable: {summary.unavailable}; DRM skipped: {summary.drm}; '

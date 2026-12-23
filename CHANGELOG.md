@@ -1,5 +1,28 @@
 # Changes from the supplied onlyfans-dl.py
 
+## Desktop 2.9.0 — 2026-12-23 — Widevine DRM video decryption
+
+- Download DRM-protected videos instead of skipping them: the DASH manifest is
+  fetched with its CloudFront signature, the Widevine PSSH is extracted from the
+  manifest, and the content keys are obtained from the account license endpoint
+  (`/api2/v2/users/media/<id>/drm/<post|message>/<post-id>?type=widevine`) with
+  the same API signature as every other request. The encrypted `_source` video
+  and `_audio` tracks are downloaded, decrypted per track with FFmpeg using the
+  key whose KID matches the track's `tenc` box, and muxed into one MP4.
+- Bundle an Android L3 Widevine device (`ofdl/data/android_l3.wvd`), selectable
+  per run through the new “DRM videos (Widevine)” option and its CDM field
+  (`--drm-cdm`); `--no-drm` restores the previous skip-and-count behaviour. The
+  option and the CDM path persist with the other preferences.
+- Degrade honestly: without `pywidevine` or FFmpeg the DRM videos are counted as
+  skipped again, and the reason is logged once at the start of a run.
+- Add `pywidevine>=1.9,<2` to `requirements.txt`; mark `*.wvd` as binary in
+  `.gitattributes`.
+- New `tests/test_drm.py` (38 tests): signed-URL construction, PSSH extraction,
+  track selection, tenc/pssh box parsing, key selection, license retry order,
+  the full DRM pipeline with stubs, the UI/CLI option wiring, the CDM device
+  loading variants, and the honest-degradation path (missing pywidevine/FFmpeg
+  counts DRM videos as skipped and logs the reason once).
+
 ## Desktop 2.8.1 — 2026-11-25 — Firefox session import and network output folders
 
 - Add `import_firefox_session.py`: reads the already logged-in `onlyfans.com`
